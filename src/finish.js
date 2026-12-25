@@ -5,9 +5,23 @@ import {screenVert,glowFrag} from './shaders.js'
 // A depth atlas is updated only when sunlight or the framing changes.
 export function lighting(renderer,scene,sky,sea,U){
   const shadowSize=innerWidth<760?1536:3072
-  const map=new T.WebGLRenderTarget(shadowSize,shadowSize)
+  const map=new T.WebGLRenderTarget(shadowSize,shadowSize,{format:T.RedFormat})
   map.depthTexture=new T.DepthTexture(shadowSize,shadowSize,T.UnsignedIntType)
   const depth=new T.MeshBasicMaterial({colorWrite:false,side:T.DoubleSide})
+  // Nearby foliage needs the same cutout in the shadow atlas as in the colour pass.
+  const cutout=new T.ShaderMaterial({
+    colorWrite:false,side:T.DoubleSide,uniforms:{foliage:U.foliage},
+    vertexShader:`attribute vec2 kind; varying vec3 leaf;
+      void main(){
+        leaf=vec3(uv,kind.x);
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader:`uniform sampler2D foliage; varying vec3 leaf;
+      void main(){
+        if(abs(leaf.z-9.)<.5 && texture2D(foliage,leaf.xy).a<.42)discard;
+        gl_FragColor=vec4(0.);
+      }`
+  })
   const sun=new T.OrthographicCamera(-1,1,1,-1,5,10000)
   const matrix=new T.Matrix4()
   Object.assign(U,{shade:{value:map.depthTexture},sunVP:{value:matrix},bias:{value:.0002}})
@@ -16,15 +30,13 @@ export function lighting(renderer,scene,sky,sea,U){
     const close=index===4||index===5||index===6
     const radius=close?135:index===3?3550:2350
     focus.set(...(index===4?[237,18,-506]:index===5?[1490,488,-1082]:index===6?[1207,407,-1556]:[20,116,index===2?1850:120]))
-    const vector=U.sunDir.value.clone()
-    vector.y=Math.max(.28,vector.y);vector.z+=.76
-    sun.position.copy(focus).addScaledVector(vector.normalize(),4200)
+    sun.position.copy(focus).addScaledVector(U.lightDir.value,4200)
     sun.left=sun.bottom=-radius;sun.top=sun.right=radius
     sun.lookAt(focus);sun.updateProjectionMatrix();sun.updateMatrixWorld()
     matrix.multiplyMatrices(sun.projectionMatrix,sun.matrixWorldInverse)
     U.bias.value=radius/shadowSize*.00032;U.shade.value=null
     sky.visible=sea.visible=false
-    scene.overrideMaterial=depth
+    scene.overrideMaterial=close?cutout:depth
     renderer.setRenderTarget(map);renderer.render(scene,sun);renderer.setRenderTarget(null)
     scene.overrideMaterial=null;sky.visible=sea.visible=true;U.shade.value=map.depthTexture
   }

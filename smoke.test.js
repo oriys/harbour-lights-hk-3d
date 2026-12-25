@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import {build} from 'esbuild'
 import {createRequire} from 'node:module'
 import {references} from './src/reference.js'
-const source=await build({stdin:{contents:"export * from './src/world.js';export * from './src/landmarks.js'",resolveDir:process.cwd()},
+const source=await build({stdin:{contents:`
+  export * from './src/world.js'
+  export * from './src/landmarks.js'
+  export {summitBuildings} from './src/station.js'
+  export {central} from './src/street.js'
+  export {Group,ShaderMaterial,Vector4} from 'three'
+`,resolveDir:process.cwd()},
   bundle:true,platform:'node',format:'cjs',write:false})
 const lib={}
 new Function('module','require',source.outputFiles[0].text)(lib,createRequire(import.meta.url))
@@ -32,9 +38,43 @@ test('Heights are traceable or the footprint alone is shown',()=>{
   assert.equal(new Set(mountHomes.map(b=>b[0])).size,14)
 })
 test('Terrain transition stays continuous at the high resolution inset',()=>{
-  for(let i=0;i<320;i++){
-    for(const x of [1340,1660])assert.ok(Math.abs(ground(x-.001,i-1240)-ground(x+.001,i-1240))<.01)
-    for(const z of [-1240,-920])assert.ok(Math.abs(ground(i+1340,z-.001)-ground(i+1340,z+.001))<.01)
+  for(const [u,v] of [[1340,-1240],[1040,-1760]]){
+    for(let i=0;i<320;i++){
+      for(const x of [u,u+320])assert.ok(Math.abs(ground(x-.001,i+v)-ground(x+.001,i+v))<.01)
+      for(const z of [v,v+320])assert.ok(Math.abs(ground(i+u,z-.001)-ground(i+u,z+.001))<.01)
+    }
+  }
+})
+test('Peak models replace generic footprints once and preserve their picking data',()=>{
+  const {Group,summitBuildings,stationIds}=lib.exports
+  const city=new Group()
+  summitBuildings(city,undefined,{sign(){}})
+  const ranges=city.children.flatMap(o=>o.userData.ranges||[])
+  assert.deepEqual(new Set(ranges.map(b=>b.id)),stationIds)
+  assert.equal(ranges.length,stationIds.size)
+  for(const {id,height} of ranges)assert.equal(height,elevations[id][1]-elevations[id][0])
+  assert.ok(ground(1256,-1529)<elevations[1336791796][1]-3.48-3)
+})
+test('Both tram shoes remain on the overhead wires through the turnarounds',()=>{
+  const {central,Group,ShaderMaterial,Vector4}=lib.exports
+  const mat=new ShaderMaterial({uniforms:{vehicles:{value:new Vector4()}}})
+  const {group,advance}=central(new Group(),mat,{sign(){}})
+  const trams=group.children.filter(o=>Math.abs(o.position.z)===1.31)
+  assert.equal(trams.length,2)
+  for(const tram of trams){
+    // The guide flanges rise above the wire on either side of the contact strip.
+    const pos=tram.geometry.attributes.position
+    let tip=0
+    for(let i=0;i<pos.count;i++){
+      if(Math.abs(pos.getZ(i))<1e-5&&pos.getY(i)>pos.getY(tip))tip=i
+    }
+    for(const t of [0,28.85,28.86,29,47.13,47.14,90]){
+      advance(t,true)
+      const shoe=tram.position.x+pos.getX(tip)*Math.cos(tram.rotation.y)
+      assert.ok(shoe>=-67&&shoe<=95)
+      assert.ok(Math.abs(tram.position.y+pos.getY(tip)-5.78)<.0001)
+      assert.equal(Math.abs(tram.position.z),1.31)
+    }
   }
 })
 test('Seven camera positions each link three external photo pages',()=>{

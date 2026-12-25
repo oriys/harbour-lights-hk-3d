@@ -94,6 +94,8 @@ vec3 reconstruct(vec2 uv,float z){
 float contactAO(vec3 p,float z,float dither,out vec3 spill){
   spill=vec3(0.);
   vec3 dx=dFdx(p),dy=dFdy(p);
+  // Take derivatives before branching. Beyond the falloff neither AO nor spill contributes.
+  if(z>=1350.)return 1.;
   vec3 surface=cross(dx,dy);
   vec3 n=surface/max(1.e-9,length(surface));
   float radius=clamp(.026*z,.72,21.);

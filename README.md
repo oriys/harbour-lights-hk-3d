@@ -23,7 +23,7 @@ npm run build
 ## 源码
 
 - `src/app.js` 和 `src/controls.js` 管理相机、时间、点选和交互。
-- `src/world.js` 生成地形、道路、楼体和建筑资料。`src/landmarks.js`、`src/station.js`、`src/residence.js` 和 `src/villas.js` 处理重点模型。
+- `src/mesh.js` 分块构建顶点缓冲，`src/world.js` 按区域生成地形、道路、楼体和建筑资料。`src/landmarks.js`、`src/station.js`、`src/residence.js` 和 `src/villas.js` 处理重点模型。`src/overthorpe.js` 生成山顶别墅的庭院和进场路。
 - `src/street.js`、`src/traffic.js`、`src/people.js` 和 `src/vessels.js` 处理交通与行人。
 - `src/shaders.js`、`src/optics.js`、`src/coating.glsl` 和 `src/finish.js` 处理材质、倒影、接触阴影、辉光与渲染缓存。
 

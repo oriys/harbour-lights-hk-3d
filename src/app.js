@@ -15,7 +15,8 @@ import {colors,shops,atlas} from './finishes.js'
 import {lighting,pipeline,layered} from './finish.js'
 import * as gl from './shaders.js'
 const $=sel=>document.querySelector(sel)
-const canvas=$('#view'),renderer=new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'})
+// Depth and MSAA live in the scene targets. The canvas only receives a fullscreen pass.
+const canvas=$('#view'),renderer=new T.WebGLRenderer({canvas,depth:false,powerPreference:'high-performance'})
 const scene=new T.Scene(),camera=new T.PerspectiveCamera(34,1,.6,26500),mirrorCam=camera.clone()
 const V=(...args)=>new T.Vector3(...args)
 const random=rng(3280)
@@ -23,7 +24,7 @@ const tex=new T.DataTexture(Uint8Array.from({length:65536},()=>random()*256),256
 tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.minFilter=tex.magFilter=T.LinearFilter;tex.needsUpdate=true
 const target=new T.WebGLRenderTarget(960,540)
 const signs=atlas()
-const params={localEnv:null,hasEnv:0,detail:detailMap(),noiseTex:tex,foliage:leaves(),showTraffic:1,showBoats:1,vehicles:new T.Vector4(),boats:[V(),V()],atlas:signs.tex,t:0,night:0,dusk:0,zenith:V(),horizon:V(),sunDir:V(),mirror:0,res:new T.Vector2(),reflection:target.texture}
+const params={localEnv:null,hasEnv:0,detail:detailMap(),noiseTex:tex,foliage:leaves(),showTraffic:1,showBoats:1,vehicles:new T.Vector4(),boats:[V(),V()],atlas:signs.tex,t:0,night:0,dusk:0,daylight:0,zenith:V(),horizon:V(),sunDir:V(),lightDir:V(),mirror:0,res:new T.Vector2(),reflection:target.texture}
 const U=Object.fromEntries(Object.entries(params).map(([k,value])=>[k,{value}]))
 const shader=(vertexShader,fragmentShader)=>new T.ShaderMaterial({vertexShader,fragmentShader,uniforms:U,side:T.DoubleSide})
 const mat=shader(gl.vert,gl.frag)
@@ -60,8 +61,8 @@ const modes=[
  ['中环',[-445,154,672],[230,171,-266],53],
  ['西九龙',[-186,28,622],[19,152,1996],37],
  ['太平山',[1534,418,-796],[20,79,497],31],
- ['德辅道中',[216.2,7.30,-501.03],[257,11.6,-499.3],50],
- ['山顶别墅',[1445,553,-1014],[1494,487,-1081],49],
+ ['德辅道中',[216.2,7.30,-501.03],[257,10.1,-496.4],50],
+ ['山顶别墅',[1430,565,-1035],[1494,487,-1081],49],
  ['凌霄阁',[1270,432,-1636],[1207,407,-1556],41]
 ]
 let key=0,yaw=0,pitch=0,fov=34,time=18.6,dirty=true
@@ -97,13 +98,21 @@ function light(value){
     const active=+b.dataset.h===time
     b.classList.toggle('on',active);b.setAttribute('aria-pressed',String(active))
   })
-  const hr=time<12?25-time:time
+  const hr=Math.max(time,25-time)
   const night=clamp((hr-18.25)/1.5),dusk=clamp(1-Math.abs(hr-18.55)/1.64)
-  U.night.value=night;U.dusk.value=dusk
-  const set=(v,day,sunset,dark)=>v.set(...day).lerp(V(...sunset),dusk).lerp(V(...dark),night)
-  set(params.zenith,[.096,.351,.625],[.097,.153,.314],[.003,.011,.037])
-  set(params.horizon,[.462,.675,.855],[1.36,.691,.348],[.167,.172,.211])
+  const daylight=1-T.MathUtils.smoothstep(hr,16.6,18.45)
+  U.night.value=night;U.dusk.value=dusk;U.daylight.value=daylight
+  const set=(v,day,clear,sunset,dark)=>v.set(...day).lerp(V(...clear),daylight).lerp(V(...sunset),dusk).lerp(V(...dark),night)
+  set(params.zenith,[.096,.351,.625],[.084,.353,.656],[.097,.153,.314],[.003,.011,.037])
+  set(params.horizon,[.462,.675,.855],[.747,.856,.943],[1.36,.691,.348],[.167,.172,.211])
+  // Sweep continuously across noon. Keep the low-angle fill used at twilight.
+  const arc=(time-12.85)*.27
   params.sunDir.set(time<12?-.97:.84,(18.95-hr)*.148,-.42).normalize()
+  params.sunDir.lerp(V(Math.sin(arc),Math.cos(arc),.31),daylight).normalize()
+  params.lightDir.copy(params.sunDir)
+  params.lightDir.y=Math.max(.28,params.lightDir.y)
+  params.lightDir.z+=.76*(1-daylight)
+  params.lightDir.normalize()
   dirty=true
 }
 $('#hour').oninput=e=>{playback(false);light(e.target.value)}
@@ -158,8 +167,9 @@ function frame(ms){
     light(next>24?5:next);last=t
   }
   U.t.value=t
-  roadScene.advance(Math.max(0,t-entered),key===4)
-  boats.advance(Math.max(0,t-entered))
+  const elapsed=Math.max(0,t-entered)
+  if(U.showTraffic.value)roadScene.advance(elapsed,key===4)
+  if(U.showBoats.value)boats.advance(elapsed)
   if(lightDirty){
     roadScene.group.visible=key===4&&$('#roadsLayer').checked
     relight(key);reflections();lightDirty=false
@@ -193,8 +203,11 @@ async function init(){
   boats=fleet(scene,mat,signs)
   roadScene=central(scene,mat,signs)
   const green=trees(mat,scene,roadScene.group)
+  // Reserve atlas slots for the Peak before filling the remaining tiles with shops.
+  const peak=new T.Group()
+  summitBuildings(peak,mat,signs)
   city=buildings(scene,mat,signs)
-  summitBuildings(city,mat,signs)
+  city.add(peak)
   const woods=estate(mat,city,scene)
   const distant=skyline(mat);scene.add(distant)
   toolbar(camera,{city:[...landmarks.models,city,distant],green:[green,woods],boats:boats.boats,roads:[geography.roads,roadScene.group]},

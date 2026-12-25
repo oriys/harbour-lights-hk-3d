@@ -12,8 +12,8 @@ void main(){
   gl_Position=projectionMatrix*viewMatrix*world;
 }`
 const shared=`
-uniform float t,night,dusk,sunY;
-uniform vec3 zenith,horizon,sunDir;
+uniform float t,night,dusk,daylight;
+uniform vec3 zenith,horizon,sunDir,lightDir;
 uniform sampler2D noiseTex;
 float sat(float a){return clamp(a,0.,1.);}
 float hash(vec2 p){
@@ -27,7 +27,7 @@ float fbm(vec2 p){
 }
 vec3 skyAt(vec3 dir){
   float h=max(0.,dir.y);
-  vec3 color=mix(horizon,zenith,1.-exp(-h*(4.8+dusk*2.9)));
+  vec3 color=mix(horizon,zenith,1.-exp(-h*(4.8+dusk*2.9-daylight*.95)));
   float glow=length((dir-sunDir)*vec3(.75,1.4,.75));
   color+=vec3(1.,.51,.18)*(.38*dusk+.1)*(1.-night)*exp(-glow*3.5);
   color+=vec3(1.7,1.35,.87)*(1.-night)*(exp(-glow*33.)*.9+1.-smoothstep(.011,.0125,length(dir-sunDir)));
@@ -47,13 +47,19 @@ void main(){
   vec3 color=skyAt(dir);
   vec2 p=dir.xz/(max(.005,dir.y)+.065);
   vec2 wind=vec2(t*.005,0.);
-  float a=fbm(p*vec2(.85,1.9)+wind+fbm(p*1.8)*.68);
-  float b=fbm(p*vec2(.32,.46)+wind);
+  // Broader, sunlit cloud banks near the daytime horizon.
+  p=mix(p,dir.xz*11./(max(.005,dir.y)+.63),daylight);
+  float a=fbm(p*mix(vec2(.85,1.9),vec2(1.15),daylight)+wind+fbm(p*1.8)*.68);
+  float b=fbm(p*mix(vec2(.32,.46),vec2(.49),daylight)+wind);
+  float detail=fbm(p*mix(vec2(4.,19.),vec2(5.7),daylight)+wind*2.3);
   float cloud=smoothstep(.446,.74,a*.76+b*.24)*smoothstep(.009,.09,dir.y)*(.56+.44*dusk);
-  cloud*=.66+.47*fbm(p*vec2(4.,19.)+wind*2.3);
+  cloud*=.66+.47*detail;
   vec3 cColor=mix(vec3(.99,.96,1.),vec3(1.,.52,.44),dusk);
   cColor=mix(cColor,vec3(.18,.23,.43),night);
-  color=mix(color,cColor,cloud*(.45+.2*dusk));
+  float density=a*.62+b*.29+detail*.09;
+  float cumulus=smoothstep(.475,.69,density)*smoothstep(.025,.14,dir.y);
+  vec3 sunlit=mix(vec3(.774,.849,.924),vec3(1.06,1.043,1.),smoothstep(.48,.67,density));
+  color=mix(color,mix(cColor,sunlit,daylight),mix(cloud*(.45+.2*dusk),cumulus*.91,daylight));
   color=mix(color,mix(zenith,vec3(.19,.13,.34),dusk),smoothstep(.66,.89,a)*.49*smoothstep(.015,.18,dir.y));
   vec2 star=dir.xy*730.;
   float starId=hash(floor(star));
@@ -91,12 +97,29 @@ float band(float p,float gap,float fw){
   float edge=abs(fract(p)-.5);
   return mix(1.-smoothstep(gap-fw*.38,gap+fw*.38+.001,edge),gap*2.,smoothstep(.48,1.5,fw));
 }
+// Atmospheric perspective in metres, also applied to the reflected skyline.
+vec4 aerial(vec3 color,float dist){
+  float haze=1.-exp(-dist*(.000041+.000000018*dist));
+  return vec4(mix(color,vec3(.631,.754,.87),haze*daylight),1.);
+}
 void main(){
   if(mirror>.5 && P.y<-.05)discard;
   vec3 view=normalize(cameraPosition-P);
   float dist=length(cameraPosition-P);
   vec3 n=normalize(N);
   if(dot(n,view)<0.) n=-n;
+  // Leaves and terrain have no specular coating or room shading.
+  if(K.x>8.5 && K.x<9.5){
+    vec4 tree=texture2D(foliage,U);
+    if(tree.a<.42)discard;
+    float sh=sunlight(P+n*bias*5600.);
+    float light=sat(dot(n,lightDir))*sh;
+    vec3 leaves=tree.rgb/max(tree.a,.57)*C/vec3(.36,.475,.282);
+    vec3 color=leaves*(.58+.32*U.y+.19*sh+.23*daylight*light);
+    color*=mix(vec3(1.),vec3(.21,.284,.316),sat(night+dusk*.54));
+    gl_FragColor=aerial(color,dist);
+    return;
+  }
   bool metal=K.x>9.5&&K.x<10.5;
   bool pavement=K.x>6.5&&K.x<8.5;
   bool facade=K.x>.5&&K.x<2.5;
@@ -108,15 +131,31 @@ void main(){
   vec3 r=reflect(-view,n);
   float side=.5+.5*dot(n,normalize(vec3(.82,.7,.25)));
   float sh=sunlight(P+n*bias*5600.);
-  float light=sat(dot(n,normalize(vec3(sunDir.x,max(.28,sunDir.y),sunDir.z+.76))))*sh;
+  float light=sat(dot(n,lightDir))*sh;
+  if(K.x>3.5 && K.x<4.5){
+    float g=fbm(P.xz/37.+P.y*.013);
+    g+=.085*(noise(P.xz*.82)-.5);
+    g+=.12*(noise(P.xz*5.)-.5);
+    vec3 color=mix(vec3(.055,.134,.138),vec3(.243,.349,.246),g)*(.65+.24*light+.14*n.y);
+    vec3 slope=mix(vec3(.173,.273,.172),vec3(.492,.553,.256),smoothstep(.17,.913,g));
+    color=mix(color,slope*(.67+.31*light+.11*n.y),daylight);
+    color*=.82+.29*noise(P.xz*.176)+.11*noise(P.xz*1.48);
+    color=mix(color,vec3(.119,.162,.128)+g*.078,dusk*.84);
+    color=mix(color,vec3(.022,.049,.056)+g*.037,night);
+    color*=.64+.36*sh;
+    color+=.055*(1.-daylight)*smoothstep(100.,630.,P.y)*vec3(.38,.66,.61);
+    gl_FragColor=aerial(color,dist);
+    return;
+  }
   float s=K.y;
   float power=.17+.83*sat(night+dusk*.9);
   vec3 ambient=mix(vec3(.548,.61,.676),vec3(.295,.334,.529),dusk);
+  ambient+=daylight*vec3(.149,.153,.142);
   vec3 base=C*(ambient*(.72+.21*side+.17*sh)+vec3(.61,.558,.46)*light+
                 vec3(.14,.126,.09)*max(n.y,0.))*mix(vec3(1.),vec3(.96,.68,.64),dusk);
   base=mix(base,base*vec3(.16,.24,.41),night);
-  vec3 L=normalize(vec3(sunDir.x,max(.28,sunDir.y),sunDir.z+.76));
-  float wetness=smoothstep(.42,.8,noise(P.xz*.37))*(.14+.72*power);
+  vec3 L=lightDir;
+  float wetness=pavement?smoothstep(.42,.8,noise(P.xz*.37))*(.14+.72*power):0.;
   float rough=clamp((metal?.26:pavement?.58-.36*wetness:facade?.35:.73)+.19*(bump.a-.5),.095,.93);
   float metallic=metal?.86:facade?.18:.012;
   vec3 albedo=pow(max(C,vec3(.001)),vec3(2.2));
@@ -128,6 +167,7 @@ void main(){
   pbr*=mix(vec3(1.),vec3(.66,.49,.54),dusk);
   pbr*=mix(vec3(1.),vec3(.19,.248,.36),night);
   base=mix(base,pbr,metal?.89:pavement?.58:.4);
+  base+=daylight*C*(.082-.155*light);
   vec3 color=base;
   float street=max(0.,1.-dist/158.);
   vec2 road=mat2(.9635,-.2678,.2678,.9635)*(P.xz-vec2(222.,-511.34));
@@ -181,6 +221,10 @@ void main(){
     vec3 wall=mix(block,env*mix(vec3(.61,.74,.83),C,.65),glassSky*.88+.08);
     wall+=mix(C*.093,C*.195,sh)+vec3(.1,.124,.165)*fresnel;
     wall*=.67+.27*side+.22*deep;
+    // Skylight reflected in the upper storeys, warmer direct light on the sunward face.
+    float skyView=smoothstep(-.23,.45,reflectDir.y);
+    wall=mix(wall,env*vec3(.59,.74,.847),daylight*(.068+.19*skyView));
+    wall+=daylight*light*vec3(.115,.102,.08);
     wall+=gleam*vec3(.84,.51,.3)*(.43*dusk+.07);
     wall=mix(wall,vec3(.012,.032,.066)+C*.096+env*.09,night);
     if(hasEnv>.5&&dist<130.)wall=mix(wall,textureCube(localEnv,reflectDir).rgb*vec3(.75,.85,.88),.37);
@@ -245,16 +289,6 @@ void main(){
     color=C*(.28+.28*sh+s*power*power*1.03);
     if(C.g<.3&&C.r>.8&&length(P.xz-vec2(-4.7,.4))<34.)
       color=mix(vec3(.78,.794,.786)*(.82+.32*sh),color,smoothstep(.28,.89,power));
-  }else if(K.x>3.5 && K.x<4.5){
-    float g=fbm(P.xz/37.+P.y*.013);
-    g+=.085*(noise(P.xz*.82)-.5);
-    g+=.12*(noise(P.xz*5.)-.5);
-    color=mix(vec3(.055,.134,.138),vec3(.243,.349,.246),g)*(.65+.24*light+.14*n.y);
-    color*=.82+.29*noise(P.xz*.176)+.11*noise(P.xz*1.48);
-    color=mix(color,vec3(.118,.126,.236)+g*.04,dusk*.84);
-    color=mix(color,vec3(.022,.045,.088)+g*.031,night);
-    color*=.64+.36*sh;
-    color+=.09*smoothstep(100.,630.,P.y)*vec3(.3,.5,.85);
   }else if(K.x>4.5 && K.x<5.5){
     vec2 tile=vec2(mod(floor(s+.1),16.),floor((s+.1)/16.));
     vec4 sign=texture2D(atlas,(tile+mix(vec2(.006,.023),vec2(.994,.977),U))/vec2(16.,64.));
@@ -284,17 +318,19 @@ void main(){
     color*=.83+.19*hash(vec2(s,1.354));
   }else if(K.x>18.5){
     float leaf=fbm(P.xz*2.31+P.y*.62)+.135*noise(P.xz*21.4);
-    color=base*(.65+leaf*1.36);
-    color*=.84+.34*sh;
+    color=base*(.72+leaf*.82);
+    color*=.82+.23*sh;
   }else if(K.x>17.5){
     float ripples=noise(P.xz*1.79+vec2(t*.17,t*.32))*.63+noise(P.xz*4.32-vec2(.14*t,.21*t))*.37;
-    color=mix(vec3(.028,.43,.51),vec3(.346,.84,.85),ripples)*(.86+.21*sh);
-    color+=.19*skyAt(r);
+    vec3 tiles=mix(vec3(.052,.252,.284),vec3(.182,.493,.514),ripples);
+    color=tiles*(.64+.29*sh+.12*light)*(.98-.69*night);
+    color=mix(color,skyAt(r),.048+.35*pow(1.-abs(dot(n,view)),4.));
   }else if(K.x>16.5){
     vec3 room=interior(U/vec2(1.48,2.75),view,n,s,.18,.0);
     float on=smoothstep(.28,.33,s);
-    color=mix(vec3(.077,.121,.171),reflectedStreet(r,power)*vec3(.62,.709,.818),.65);
-    if(hasEnv>.5)color=mix(color,textureCube(localEnv,r).rgb*.478,.48);
+    vec3 env=reflectedStreet(r,power);
+    color=mix(vec3(.077,.121,.171),env*vec3(.62,.709,.818),.65);
+    if(hasEnv>.5)color=mix(color,env*.478,.48);
     color*=.53;
     color+=room*(.081+.72*on*power)*vec3(1.07,.855,.62);
     color*=.74+.26*band(U.x/.827,.481,fwidth(U.x/.827));
@@ -317,10 +353,6 @@ void main(){
     color=enamel(r,n,view,power,L,sh,light,side,base);
   }else if(metal){
     color+=F*skyAt(r)*.24;
-  }else if(K.x>8.5){
-    vec4 tree=texture2D(foliage,U);
-    if(tree.a<.42)discard;
-    color=tree.rgb*(.46+.39*U.y+.21*sh)*mix(vec3(1.),vec3(.14,.209,.27),sat(night+dusk*.66));
   }else if(K.x>7.5){
     float grain=noise(P.xz*34.)*.08+noise(P.xz*2.)*.14;
     color=base*(.82+grain);
@@ -354,7 +386,7 @@ void main(){
     if(K.x>13.5||metal)color+=vec3(.225,.12,.29)*power*wash;
     if(K.x>11.5&&K.x<12.5)color+=vec3(.311,.211,.086)*power*(.5+.5*step(.44,fract(P.y/3.378)));
   }
-  gl_FragColor=vec4(color,1.);
+  gl_FragColor=aerial(color,dist);
 }`
 
 export const waterVert=`
@@ -389,13 +421,16 @@ void main(){
   offset*=mix(.13,1.,smoothstep(0.,.135,v.y))*(1.-.89*smoothstep(.1,.31,v.y));
   vec2 sampleAt=vec2(uv.x,abs(uv.y+offset.y))+vec2(offset.x,0.);
   vec3 refl=texture2D(reflection,sampleAt).rgb;
-  vec3 columns=vec3(0.);
-  for(int i=-3;i<=3;i++){
-    vec2 p=sampleAt+vec2(.0011*float(i),float(i)*.026*(.36+.64*a));
-    vec3 light=texture2D(reflection,p).rgb;
-    columns+=light*light;
+  if(night+dusk>0.){
+    vec3 columns=refl*refl;
+    for(int i=-3;i<=3;i++){
+      if(i==0)continue;
+      vec2 p=sampleAt+vec2(.0011*float(i),float(i)*.026*(.36+.64*a));
+      vec3 light=texture2D(reflection,p).rgb;
+      columns+=light*light;
+    }
+    refl+=columns*(.086*night+.042*dusk);
   }
-  refl+=columns*(.086*night+.042*dusk);
   refl=mix(refl,texture2D(reflection,sampleAt+vec2(.001,.011)*(b-.4)).rgb,.28);
   vec3 slope=normalize(vec3((a-b)*.073*(1.-aa),1.,waves*.187));
   float cosAngle=sat(dot(slope,v));
@@ -407,12 +442,17 @@ void main(){
   vec3 openWater=mix(vec3(.093,.277,.419),vec3(.019,.066,.106),sat(night+dusk*.88));
   openWater*=.81+.34*noise(p*.0036)+.13*(swell-.5);
   sea=mix(sea,openWater,shoreView*.81);
+  vec3 harbour=mix(vec3(.113,.324,.406),vec3(.213,.424,.512),fresnel);
+  harbour*=.852+.17*swell+.49*waves+.151*noise(p*.019);
+  harbour=mix(harbour,refl*vec3(.775,.878,.917),(.08+.47*fresnel)*(1.-.69*shoreView));
+  harbour=mix(harbour,vec3(.574,.714,.81),smoothstep(1200.,10900.,d)*.81);
+  sea=mix(sea,harbour,daylight);
   sea+=vec3(1.6,1.09,.74)*glint*(1.-night)*smoothstep(.55,.99,refl.r);
   sea+=vec3(.056,.10,.14)*smoothstep(.15,.6,waves);
   float sparkle=pow(sat(1.-abs(sunDir.x+v.x)*2.3),6.)*smoothstep(.33,.59,waves);
   sea+=vec3(1.4,.69,.31)*sparkle*dusk;
   float wake=0.;
-  for(int i=0;i<2;i++){
+  if(showBoats>.5)for(int i=0;i<2;i++){
     vec3 boat=boats[i];
     float a=boat.z;
     vec2 u=mat2(cos(a),sin(a),-sin(a),cos(a))*(wp.xz-boat.xy);
@@ -423,7 +463,7 @@ void main(){
     foam+=exp(-abs(u.y)*.245)*(1.-smoothstep(l*2.,l*5.,trail))*smoothstep(l*1.52,l*2.08,trail);
     wake+=foam*.81;
   }
-  sea+=vec3(.44,.55,.64)*wake*showBoats*(.17+smoothstep(.26,.75,b*.73+c*.27))*(1.-night*.52);
+  sea+=vec3(.44,.55,.64)*wake*(.17+smoothstep(.26,.75,b*.73+c*.27))*(1.-night*.52);
   gl_FragColor=vec4(sea,1.);
 }`
 export const screenVert=`

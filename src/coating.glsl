@@ -25,6 +25,7 @@ vec3 enamel(vec3 r,vec3 n,vec3 view,float power,vec3 L,float sh,float light,floa
   vec3 color;
   if(K.x>11.5){
     color=C*.27*(1.-night*.73)+env*(.57+.32*grazing);
+    color=mix(color,C*.37+env*.32+vec3(.059,.094,.128),daylight*.68);
     color+=vec3(.095,.073,.046)*power*smoothstep(.66,.87,fract(P.y*.97));
   }else{
     color=mix(C*(.59+.24*light+.11*side),base,.27)*(1.-power*.33);

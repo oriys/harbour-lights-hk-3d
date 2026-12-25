@@ -76,7 +76,7 @@ export function atlas(){
       g.font='700 21px "PingFang HK"';g.fillText(second,128,45,212);second=''
     }else if(style===13){
       g.strokeStyle='#fff';g.lineWidth=2.5;g.strokeRect(3,3,250,58)
-      g.fillStyle='#db1e37';g.beginPath();g.arc(134,32,24,0,Math.PI*2);g.fill()
+      g.fillStyle='#db1e37';g.beginPath();g.ellipse(134,32,38,24,0,0,Math.PI*2);g.fill()
       g.strokeStyle='#fff';g.lineWidth=3.1
       g.beginPath();g.moveTo(134,13);g.lineTo(134,51)
       for(let j of [-1,1]){

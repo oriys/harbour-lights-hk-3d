@@ -7,10 +7,12 @@ import detail from './peak-grid.json'
 import distant from './range.json'
 import {paint,byBuilding} from './finishes.js'
 import dem from './terrain.json'
-import {Batch,rng} from './mesh.js'
+import {Batch,Tiles,meshFromBuffers,rng} from './mesh.js'
 
 export {osm,dem,elevations,summit,segments}
-export const stationIds=new Set([143716612,156335591,185087340])
+export const stationIds=new Set([143716612,156335591,185087340,1336791796])
+// The Peak forecourt has its own landscaping. The broad OSM park plane cuts across its steps.
+export const parks=osm.green.filter(([x,z])=>x!==12600||z!==-16292)
 export const unpack=flat=>Array.from({length:flat.length/2},(_,i)=>[flat[i*2]*.1,flat[i*2+1]*.1])
 export function center(poly){
   const X=poly.map(v=>v[0]), Z=poly.map(v=>v[1])
@@ -18,15 +20,18 @@ export function center(poly){
 }
 const {cols,rows,step}=dem
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v))
-function node(i,j){
+// The terrain normals, road strips and foundations sample the same fixed elevations.
+const heights=Float64Array.from(dem.heights,(raw,k)=>{
+  if(!raw)return -.55
+  const i=k%cols,j=Math.floor(k/cols)
   const x=dem.x+i*step,z=dem.z+j*step
-  let h=dem.heights[j*cols+i]*.5
-  if(!h)return -.55
+  let h=raw*.5
   // A level apron avoids the deck of elevated roads being counted as street level.
   const flat=clamp((Math.hypot((x-225)*.66,z+512)-64)/70,0,1)
   h=h<10?4+(h-4)*.42:h-3.48
   return 5.4*(1-flat)+h*flat
-}
+})
+const node=(i,j)=>heights[j*cols+i]
 function lowGround(x,z){
   const u=clamp((x-dem.x)/step,0,cols-1.0001),v=clamp((z-dem.z)/step,0,rows-1.0001)
   const i=Math.floor(u),j=Math.floor(v),a=u-i,b=v-j
@@ -48,13 +53,16 @@ export function heightFor([id,p,h,levels,min,style]){
   if(levels)return [Math.max(min+3,Math.round(levels*[3.35,3.93,3.04,3.6][style]*10)/10),'按 OSM 楼层估算']
   return [0,'无可靠高度，仅表示占地']
 }
-function peakNode(i,j,tower=false){
+function peakHeight(i,j,tower){
   const x=(tower?1040:1340)+i*5,z=(tower?-1760:-1240)+j*5
   const blend=clamp(Math.min(i,j,64-i,64-j)*.19,0,1)
   if(tower){
     const raw=summit.terrain[j*65+i]-3.48
     const apron=clamp((1.18-Math.hypot((x-1206)/71,(z+1604)/117))*6,0,1)
-    return (1-blend)*lowGround(x,z)+blend*(raw*(1-apron)+Math.min(394.52,raw)*apron)
+    const terrace=raw*(1-apron)+Math.min(394.52,raw)*apron
+    // Cut the cottage entrance into the slope below the modelled eaves.
+    const yard=clamp((15-Math.hypot(x-1256,z+1529))/7,0,1)
+    return (1-blend)*lowGround(x,z)+blend*(terrace+yard*(Math.min(391.5,terrace)-terrace))
   }
   const raw=detail[j*65+i]-3.48
   const inside=Math.hypot((x-1493)/48,(z+1084)/43)
@@ -64,6 +72,9 @@ function peakNode(i,j,tower=false){
   const y=raw*(1-site)+clamp(raw,grade-1.32,grade+1.32)*site
   return (1-blend)*lowGround(x,z)+blend*y
 }
+const inset=tower=>Float64Array.from({length:65*65},(_,k)=>peakHeight(k%65,Math.floor(k/65),tower))
+const villasGrid=inset(false),towerGrid=inset(true)
+const peakNode=(i,j,tower)=>(tower?towerGrid:villasGrid)[j*65+i]
 export function ground(x,z){
   const tower=x>1040&&x<1360&&z>-1760&&z<-1440
   if(!tower&&(x<=1340||x>=1660||z<=-1240||z>=-920))return lowGround(x,z)
@@ -83,25 +94,30 @@ export function panel(batch,poly,y,color,kind=0,holes=[]){
   for(const [a,b,c] of faces)batch.face(point(a),point(b),point(c),null,color,kind)
 }
 function terrain(mat){
-  const data=new Float32Array(cols*rows*13),indices=[]
-  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
-    const index=j*cols+i,x=dem.x+i*step,z=dem.z+j*step
-    const h=node(i,j),dx=node(Math.max(0,i-1),j)-node(Math.min(i+1,cols-1),j)
-    const dz=node(i,Math.max(0,j-1))-node(i,Math.min(j+1,rows-1))
-    const l=Math.hypot(dx,step*2,dz)
-    data.set([x,h,z,dx/l,step*2/l,dz/l,0,0,.33,.45,.33,4,0],index*13)
-    if(i<cols-1&&j<rows-1&&!(x>=1040&&x<1360&&z>=-1760&&z<-1440)&&!(x>=1340&&x<1660&&z>=-1240&&z<-920)){
-      const a=index,b=a+1,c=a+cols,d=c+1
-      if(Math.max(h,node(i+1,j),node(i,j+1),node(i+1,j+1))>0)indices.push(a,c,b,b,c,d)
+  const group=new T.Group(),size=70
+  // Adjacent tiles share a border. Sample the global grid for matching normals.
+  for(let j0=0;j0<rows-1;j0+=size)for(let i0=0;i0<cols-1;i0+=size){
+    const width=Math.min(cols-i0,size+1),height=Math.min(rows-j0,size+1)
+    const data=new Float32Array(width*height*13),indices=[]
+    for(let j=j0;j<j0+height;j++)for(let i=i0;i<i0+width;i++){
+      const index=(j-j0)*width+i-i0,x=dem.x+i*step,z=dem.z+j*step
+      const h=node(i,j),dx=node(Math.max(0,i-1),j)-node(Math.min(i+1,cols-1),j)
+      const dz=node(i,Math.max(0,j-1))-node(i,Math.min(j+1,rows-1))
+      const l=Math.hypot(dx,step*2,dz)
+      data.set([x,h,z,dx/l,step*2/l,dz/l,0,0,.33,.45,.33,4,0],index*13)
+      if(i<i0+width-1&&j<j0+height-1&&!(x>=1040&&x<1360&&z>=-1760&&z<-1440)&&!(x>=1340&&x<1660&&z>=-1240&&z<-920)){
+        const a=index,b=a+1,c=a+width,d=c+1
+        if(Math.max(h,node(i+1,j),node(i,j+1),node(i+1,j+1))>0)indices.push(a,c,b,b,c,d)
+      }
     }
+    if(indices.length)group.add(meshFromBuffers(data,indices,mat))
   }
-  const bat=new Batch();bat.indices=indices;bat.data=data
-  return bat.build(mat)
+  return group
 }
 export function groundModel(scene,mat){
-  const land=new Batch(),park=new Batch(),shore=new Batch(),rails=new Batch()
+  const land=new Batch(),park=new Batch(),shore=new Batch(),rails=new Tiles(1440)
   const group=new T.Group()
-  const ranges=new Batch()
+  const ranges=new Tiles(4000)
   const mark=(i,j)=>{
     const x=i*80-12000,z=j*80-12000
     const a=Math.max(0,Math.min(1,Math.max(Math.abs(x)-4200,z-3600,-3000-z)/500))
@@ -109,7 +125,7 @@ export function groundModel(scene,mat){
   }
   for(let j=0;j<300;j++)for(let i=0;i<300;i++){
     const a=mark(i,j),b=mark(i+1,j),c=mark(i+1,j+1),d=mark(i,j+1)
-    if(Math.max(a[1],b[1],c[1],d[1])>0)ranges.face(a,b,c,d,0x32473a,4)
+    if(Math.max(a[1],b[1],c[1],d[1])>0)ranges.at(a[0],a[2]).face(a,b,c,d,0x32473a,4)
   }
   group.add(terrain(mat),ranges.build(mat))
   for(const tower of [false,true]){
@@ -121,7 +137,7 @@ export function groundModel(scene,mat){
   }
   }
   for(const shape of osm.land)panel(land,unpack(shape),3.74,0x657268)
-  for(const shape of osm.green)panel(park,unpack(shape),(x,z)=>ground(x,z)+.095,0x4f8148)
+  for(const shape of parks)panel(park,unpack(shape),(x,z)=>ground(x,z)+.095,0x4f8148)
   for(const pier of osm.piers){
     const p=unpack(pier)
     panel(shore,p,4.08,0xa5a79e)
@@ -150,11 +166,11 @@ export function groundModel(scene,mat){
   group.add(land.build(mat),park.build(mat),shore.build(mat));scene.add(group)
   const roads=new T.Group()
   // Sample the same triangles as the terrain mesh along the whole road, including on slopes.
-  function stripe(bat,pts,width,lift,color,kind,offset=0){
+  function stripe(tiles,pts,width,lift,color,kind,offset=0){
     for(let j=1;j<pts.length;j++){
       const [x,z]=pts[j-1],[u,v]=pts[j],dx=u-x,dz=v-z,l=Math.hypot(dx,dz)
       if(l<.05)continue
-      const n=Math.ceil(l/(Math.abs(x-1490)<100&&Math.abs(z+1090)<100?1.3:11))
+      const bat=tiles.at(x,z),n=Math.ceil(l/(Math.abs(x-1490)<100&&Math.abs(z+1090)<100?1.3:11))
       const pt=(a,b)=>{
         const X=x+a*dx-(offset+b)*dz/l,Z=z+a*dz+(offset+b)*dx/l
         return [X,ground(X,Z)+lift,Z]
@@ -165,14 +181,12 @@ export function groundModel(scene,mat){
   const roadMat=new T.ShaderMaterial({vertexShader:mat.vertexShader,fragmentShader:mat.fragmentShader,
     uniforms:mat.uniforms,side:T.DoubleSide})
   roadMat.polygonOffset=true;roadMat.polygonOffsetFactor=-1;roadMat.polygonOffsetUnits=-2
-  for(let j=0;j<osm.roads.length;j+=800){
-    const bat=new Batch()
-    for(const [path,w,bridge] of osm.roads.slice(j,j+800)){
-      const nearHomes=Math.abs(path[0]*.1-1490)<110&&Math.abs(path[1]*.1+1090)<120
-      stripe(bat,unpack(path),w,(nearHomes?.25:.14)+(bridge?3.7:0),bridge?0x908c88:nearHomes?0xb5aba0:0x6a7078,8)
-    }
-    roads.add(bat.build(roadMat))
+  const streets=new Tiles(1440)
+  for(const [path,w,bridge] of osm.roads){
+    const nearHomes=Math.abs(path[0]*.1-1490)<110&&Math.abs(path[1]*.1+1090)<120
+    stripe(streets,unpack(path),w,(nearHomes?.25:.14)+(bridge?3.7:0),bridge?0x908c88:nearHomes?0xb5aba0:0x6a7078,8)
   }
+  roads.add(streets.build(roadMat))
   for(const path of osm.rails){
     const p=unpack(path)
     stripe(rails,p,2.65,.178,0xb2aaa1,8)
@@ -223,7 +237,7 @@ export function buildings(scene,mat,signs){
             bat.face(point(0,y,0),point(length,y,0),point(length,sill,0),point(0,sill,0),0x8b8073,14)
           }
           const low=hill&&gov?Math.min(top-.1,gov[0]-3.48):y
-          const kind=hill&&['service','garage','industrial'].includes(hill[0])?0:mode
+          const kind=height<2?14:hill&&['service','garage','industrial'].includes(hill[0])?0:mode
           bat.face(point(0,low,offset),point(length,low,offset),point(length,top,offset),point(0,top,offset),color,kind,seed,
             [[0,0],[length,0],[length,top-low],[0,top-low]])
           if(length>4&&wall===p){
