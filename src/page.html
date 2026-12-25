@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>维港入夜 · Harbour Lights</title>
+<meta name="description" content="从海上到山顶，看维多利亚港入夜。探索按 OpenStreetMap 和香港地形生成的实时三维城市。">
+<meta name="theme-color" content="#091729">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3E%3Crect width='30' height='30' rx='7' fill='%230e1e33'/%3E%3Cpath d='M4 8l9 17h4L26 8h-4l-7 13-7-13z' fill='%23f85a3c'/%3E%3C/svg%3E">
+<style>/*STYLE*/</style>
+</head>
+<body>
+<canvas id="view" aria-label="维港三维场景。拖动转向，滚轮或双指缩放，点选楼宇查看资料。" tabindex="0"></canvas>
+<div id="pins"></div>
+<header>
+<svg width="48" height="51" viewBox="0 0 48 51" fill="none" aria-hidden="true">
+  <path stroke="#ffdcab" stroke-width="2.5" stroke-linejoin="round" d="M3 36V21h7v15m3 0V14l7-5v27m-7-22 7 13m-7 0 7-13m5 22V10l3-6h4l3 6v26m4 0V20h5v16M2 40h43"/>
+  <path d="M4 46c4-3 8-3 13-1s10 2 14 0 8-2 13 0" stroke="#fff6dd" stroke-width="2.3" stroke-linecap="round"/>
+</svg>
+<div><strong>维港入夜</strong><span>HARBOUR LIGHTS</span></div>
+</header>
+<div id="tools" class="glass">
+  <button id="labels" title="地标标注" aria-label="地标标注" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M19.5 10c0 5-7.5 12-7.5 12S4.5 15 4.5 10a7.5 7.5 0 1 1 15 0Z"/><circle cx="12" cy="10" r="2.6"/></svg></button>
+  <button id="layers" title="图层与来源" aria-label="图层与来源"><svg viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg></button>
+  <button id="photo" title="保存风景照" aria-label="保存风景照"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="15" rx="3"/><circle cx="12" cy="13.5" r="4"/><path d="m7 6 2-3h6l2 3"/></svg></button>
+  <button id="full" title="全屏" aria-label="全屏"><svg viewBox="0 0 24 24"><path d="M9 4H4v5M4 15v5h5m6 0h5v-5M20 9V4h-5"/></svg></button>
+</div>
+<aside id="info" class="glass" hidden></aside>
+<aside id="options" class="glass" hidden>
+  <button class="close" aria-label="关闭图层">×</button><h2>图层与来源</h2>
+  <h3 id="refTitle"></h3>
+  <div id="refs"><a target="_blank" rel="noopener">日间</a><a target="_blank" rel="noopener">黄昏</a><a target="_blank" rel="noopener">夜间</a></div>
+  <p id="refNote"></p>
+  <div class="switches">
+    <label><input type="checkbox" id="cityLayer" checked>建筑</label>
+    <label><input type="checkbox" id="roadsLayer" checked>道路与电车</label>
+    <label><input type="checkbox" id="boatsLayer" checked>船只</label>
+    <label><input type="checkbox" id="greenLayer" checked>树木</label>
+  </div>
+  <p>拖动转向，滚轮或双指缩放。点楼查资料，再点当前视角可复位。</p>
+  <p>建筑优先采用 OSM 标注高度，再参考香港地政总署的顶底标高。仅有层数的按用途估算，主城区缺少高度和楼层的只显示占地。外围楼群为简化示意。</p>
+  <p>山顶住宅和凌霄阁片区按 5 米网格采样，主城区 20 米，远山 80 米。建筑细部、外墙和交通为模拟。</p>
+  <a href="https://data.gov.hk/en-data/dataset/hk-landsd-openmap-landsd-building" target="_blank" rel="noopener">香港地政总署 · 建筑物数据</a><br>
+  <a id="data" href="./Victoria-Harbour-OSM-ODbL.json" download="Victoria-Harbour-OSM-ODbL.json">下载 OSM 衍生数据 · ODbL 1.0</a>
+  <small>HARBOUR LIGHTS　/　CODEX</small>
+</aside>
+<nav id="nav" class="glass" aria-label="视角与时刻">
+  <div id="looks"></div>
+  <div id="time">
+    <button id="play" title="播放一日光影" aria-label="播放一日光影"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5Z" fill="currentColor"/></svg></button>
+    <output id="hm">18:36</output>
+    <input type="range" aria-label="时刻" min="5" max="24" step=".05" value="18.6" id="hour">
+    <button data-h="12" aria-label="白天" title="白天"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <button data-h="18.6" title="日落" aria-label="日落"><svg viewBox="0 0 24 24"><path d="M6 15a6 6 0 0 1 12 0M2 15h20M6 19h12M12 3v2M3.5 7l2 2m13 0 2-2"/></svg></button>
+    <button data-h="21.5" aria-label="夜晚" title="夜晚"><svg viewBox="0 0 24 24"><path d="M20 15.5A9 9 0 0 1 8.5 4 8.8 8.8 0 1 0 20 15.5Z"/><path d="m17 3 0 5m-2.5-2.5h5"/></svg></button>
+  </div>
+</nav>
+<div id="toast" role="status" hidden></div>
+<footer><a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap contributors · ODbL</a>　<a href="https://data.gov.hk/en-data/dataset/hk-landsd-openmap-5m-grid-dtm" target="_blank">地形 © 香港地政总署</a></footer>
+<div id="loading"><div><b>维港入夜</b><span>正在构建维港两岸…</span></div></div>
+<script>window.onerror=(msg)=>{const el=document.querySelector('#loading');if(el)el.textContent=String(msg).includes('WebGL')?'需要 WebGL 2，请在已开启硬件加速的浏览器中打开。':msg}</script>
+<script>/*APP*/</script>
+</body></html>
